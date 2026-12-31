@@ -52,7 +52,11 @@ automatic catalog updates.
 
 The plugin reacts to `scan.completed` events and also reconciles every
 15 minutes by default, to catch missed events and titles matched after a scan.
-It lists the complete enabled video catalog on each run. The Silo process
+It lists the complete enabled video catalog on each run. Requests are paced
+and rate-limited reads retry with a bounded wait. If Silo continues to rate
+limit catalog reads, the run stops before changing any tags. Metadata writes
+are not automatically retried. Large libraries can take several minutes.
+The Silo process
 must be able to read media paths exactly as returned by its API. Use a single
 Silo API server: cross-node synchronization and ordering are not coordinated.
 The API account must be able to read each title's custom tags; titles the

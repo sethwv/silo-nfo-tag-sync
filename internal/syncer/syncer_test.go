@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestSeriesSyncAndReadFailure(t *testing.T) {
@@ -72,6 +74,105 @@ func TestSeriesSyncAndReadFailure(t *testing.T) {
 	}
 	if len(writes) != 1 {
 		t.Fatalf("invalid NFO caused a write: %#v", writes)
+	}
+}
+
+func TestCatalogRateLimitRetriesSamePage(t *testing.T) {
+	var requests []string
+	var waits []time.Duration
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cursor := r.URL.Query().Get("cursor")
+		requests = append(requests, cursor)
+		switch len(requests) {
+		case 1:
+			_, _ = w.Write([]byte(`{"items":[{"content_id":"one"}],"page":{"has_more":true,"next_cursor":"next"}}`))
+		case 2:
+			w.Header().Set("Retry-After", "3")
+			w.WriteHeader(http.StatusTooManyRequests)
+		default:
+			_, _ = w.Write([]byte(`{"items":[{"content_id":"two"}],"page":{"has_more":false}}`))
+		}
+	}))
+	defer server.Close()
+	client := Client{BaseURL: server.URL, Token: "test", wait: func(_ context.Context, delay time.Duration) error {
+		waits = append(waits, delay)
+		return nil
+	}}
+	items, err := client.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(requests, []string{"", "next", "next"}) {
+		t.Fatalf("requests = %#v", requests)
+	}
+	if len(items) != 2 || items[0].ID != "one" || items[1].ID != "two" {
+		t.Fatalf("items = %#v", items)
+	}
+	if !reflect.DeepEqual(waits, []time.Duration{requestInterval, requestInterval, 3 * time.Second, requestInterval}) {
+		t.Fatalf("waits = %#v", waits)
+	}
+}
+
+func TestRateLimitedWritesAreNotRetried(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	client := Client{BaseURL: server.URL, Token: "test", wait: func(context.Context, time.Duration) error { return nil }}
+	err := client.request(context.Background(), http.MethodPatch, "/api/v2/admin/items/id/metadata", map[string]any{"custom_tags": []string{}}, nil)
+	if err == nil || calls != 1 {
+		t.Fatalf("err = %v, calls = %d", err, calls)
+	}
+}
+
+func TestRetryAfterAndCancellation(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		header string
+		want   time.Duration
+		fail   bool
+	}{
+		{"", time.Second, false},
+		{"0", requestInterval, false},
+		{"4", 4 * time.Second, false},
+		{now.Add(10 * time.Second).Format(http.TimeFormat), 10 * time.Second, false},
+		{"121", 0, true},
+		{"bad", 0, true},
+	}
+	for _, tt := range tests {
+		got, err := retryDelay(tt.header, 0, now)
+		if (err != nil) != tt.fail || got != tt.want {
+			t.Errorf("retryDelay(%q) = %v, %v", tt.header, got, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := waitContext(ctx, time.Hour); err != context.Canceled {
+		t.Fatalf("cancellation error = %v", err)
+	}
+}
+
+func TestRepeated429DoesNotReturnPartialCatalog(t *testing.T) {
+	count := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		count++
+		if count == 1 {
+			_, _ = w.Write([]byte(`{"items":[{"content_id":"one"}],"page":{"has_more":true,"next_cursor":"next"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	client := Client{BaseURL: server.URL, Token: "test", wait: func(context.Context, time.Duration) error { return nil }}
+	items, err := client.List(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "429") || items != nil {
+		t.Fatalf("items = %#v, err = %v", items, err)
+	}
+	if count != maxReadRetries+2 {
+		t.Fatalf("requests = %d", count)
 	}
 }
 

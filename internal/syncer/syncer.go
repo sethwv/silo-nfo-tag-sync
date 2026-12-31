@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,6 +77,49 @@ type Client struct {
 	Profile string
 	HTTP    *http.Client
 	Write   bool
+	wait    func(context.Context, time.Duration) error
+}
+
+const (
+	requestInterval = 200 * time.Millisecond
+	maxReadRetries  = 6
+	maxRetryAfter   = 2 * time.Minute
+)
+
+func waitContext(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func retryDelay(value string, attempt int, now time.Time) (time.Duration, error) {
+	value = strings.TrimSpace(value)
+	if value != "" {
+		var delay time.Duration
+		if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
+			if seconds > uint64(maxRetryAfter/time.Second) {
+				return 0, errors.New("Retry-After exceeds the maximum wait")
+			}
+			delay = time.Duration(seconds) * time.Second
+		} else if date, err := http.ParseTime(value); err == nil {
+			delay = date.Sub(now)
+		} else {
+			return 0, errors.New("invalid Retry-After header")
+		}
+		if delay > maxRetryAfter {
+			return 0, errors.New("Retry-After exceeds the maximum wait")
+		}
+		if delay < requestInterval {
+			delay = requestInterval
+		}
+		return delay, nil
+	}
+	return time.Second * time.Duration(1<<attempt), nil
 }
 
 func (c *Client) request(ctx context.Context, method, path string, body any, result any) error {
@@ -86,41 +130,66 @@ func (c *Client) request(ctx context.Context, method, path string, body any, res
 	if strings.TrimSpace(c.Token) == "" {
 		return errors.New("Silo API key is not configured")
 	}
-	var r io.Reader
+	var payload []byte
 	if body != nil {
-		b, err := json.Marshal(body)
+		payload, err = json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		r = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.BaseURL, "/")+path, r)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	if c.Profile != "" {
-		req.Header.Set("X-Profile-Id", c.Profile)
-	}
-	req.Header.Set("Content-Type", "application/json")
 	client := c.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("Silo request failed: %w", err)
+	wait := c.wait
+	if wait == nil {
+		wait = waitContext
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("Silo %s returned HTTP %d", method, resp.StatusCode)
-	}
-	if result != nil {
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(result); err != nil {
+	for attempt := 0; ; attempt++ {
+		if err := wait(ctx, requestInterval); err != nil {
+			return err
+		}
+		var reader io.Reader
+		if payload != nil {
+			reader = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.BaseURL, "/")+path, reader)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+		if c.Profile != "" {
+			req.Header.Set("X-Profile-Id", c.Profile)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return fmt.Errorf("Silo request failed: %w", err)
+		}
+		if resp.StatusCode == http.StatusTooManyRequests && method == http.MethodGet && attempt < maxReadRetries {
+			delay, delayErr := retryDelay(resp.Header.Get("Retry-After"), attempt, time.Now())
+			resp.Body.Close()
+			if delayErr != nil {
+				return fmt.Errorf("Silo rate limit: %w", delayErr)
+			}
+			if err := wait(ctx, delay); err != nil {
+				return err
+			}
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			resp.Body.Close()
+			return fmt.Errorf("Silo %s returned HTTP %d", method, resp.StatusCode)
+		}
+		if result != nil {
+			err = json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(result)
+		}
+		resp.Body.Close()
+		if err != nil {
 			return fmt.Errorf("decode Silo response: %w", err)
 		}
+		return nil
 	}
-	return nil
 }
 
 // List reads the entire catalog before any writes. A failed page cannot be
