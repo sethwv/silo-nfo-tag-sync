@@ -20,12 +20,21 @@
     {
       "type": "scheduled_task.v1",
       "id": "reconcile",
-      "display_name": "Sync NFO tags",
-      "description": "Reconciles movie and series NFO tags with Silo custom tags.",
+      "display_name": "Start NFO tag sync",
+      "description": "Starts a sync in the background. Check NFO Tag Sync Status for the actual progress and result.",
       "scheduled_task": {
         "default_trigger": {"type": "interval", "interval_ms": 900000}
       }
+    },
+    {
+      "type": "http_routes.v1",
+      "id": "status",
+      "display_name": "NFO Tag Sync Status",
+      "description": "Shows the current or most recent sync for this plugin process."
     }
+  ],
+  "http_routes": [
+    {"id":"status","method":"GET","path":"/status","access":"admin","navigable":true,"navigation_label":"NFO Tag Sync Status","navigation_kind":"admin"}
   ],
   "global_config_schema": [
     {

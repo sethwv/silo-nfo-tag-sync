@@ -42,10 +42,12 @@ automatic catalog updates.
    access, so protect it and use TLS or a trusted local connection. Configure
    the Silo URL reachable from the plugin process and the key in the plugin
    settings. Never commit the key.
-3. Run **Sync NFO tags** under **Admin > Server > Scheduled Tasks** with
-   **Enable tag replacement** off. Check the plugin log for proposed changes
-   and errors. The task schedules background work, so its success indicates
-   the request was accepted, not that reconciliation completed.
+3. Run **Start NFO tag sync** under **Admin > Server > Scheduled Tasks** with
+   **Enable tag replacement** off. Open **NFO Tag Sync Status** in the admin
+   navigation or plugin detail page to see the actual phase, counts, and
+   result. Check the plugin log for proposed tag values. Silo bounds manually
+   started plugin task calls to 10 seconds, so the task starts background work
+   and its completion does not indicate reconciliation has completed.
 4. Check the intended titles and profile restrictions. Enable tag replacement
    only after checking the dry run. Run again and verify both added and
    removed tags with a restricted profile.
@@ -61,6 +63,11 @@ must be able to read media paths exactly as returned by its API. Use a single
 Silo API server: cross-node synchronization and ordering are not coordinated.
 The API account must be able to read each title's custom tags; titles the
 account cannot read are skipped.
+
+The status page reports the state held by the current plugin process. It
+does not retain previous results across plugin restarts. A waiting filesystem
+operation may not respond immediately to cancellation; the status page keeps
+showing its last known phase while it waits.
 
 ## Supported layouts and limits
 

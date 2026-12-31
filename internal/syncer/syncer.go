@@ -77,7 +77,19 @@ type Client struct {
 	Profile string
 	HTTP    *http.Client
 	Write   bool
+	Report  func(Progress)
 	wait    func(context.Context, time.Duration) error
+}
+
+// Progress describes the work completed in one reconciliation. Counts are
+// per run; Done and Total describe the current phase only.
+type Progress struct {
+	Phase   string
+	Done    int
+	Total   int
+	Matched int
+	Changed int
+	Failed  int
 }
 
 const (
@@ -208,6 +220,9 @@ func (c *Client) List(ctx context.Context) ([]Item, error) {
 			return nil, err
 		}
 		items = append(items, p.Items...)
+		if c.Report != nil {
+			c.Report(Progress{Phase: "Reading catalog", Done: len(items)})
+		}
 		if !p.Page.HasMore {
 			return items, nil
 		}
@@ -221,7 +236,7 @@ func (c *Client) List(ctx context.Context) ([]Item, error) {
 
 // candidates builds sidecar candidates from present files only. A folder NFO
 // is never used if files from another catalog item share that folder.
-func candidates(items []Item) map[string]map[string]string {
+func candidates(ctx context.Context, items []Item, report func(Progress)) (map[string]map[string]string, error) {
 	folders := map[string]map[string]bool{}
 	addFolder := func(dir, id string) {
 		if folders[dir] == nil {
@@ -229,7 +244,13 @@ func candidates(items []Item) map[string]map[string]string {
 		}
 		folders[dir][id] = true
 	}
-	for _, item := range items {
+	for i, item := range items {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if report != nil && i%100 == 0 {
+			report(Progress{Phase: "Mapping media folders", Done: i, Total: len(items)})
+		}
 		owner := item.ID
 		if item.Type == "episode" {
 			owner = item.SeriesID
@@ -255,7 +276,13 @@ func candidates(items []Item) map[string]map[string]string {
 		}
 		out[id][path] = kind
 	}
-	for _, item := range items {
+	for i, item := range items {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if report != nil && i%100 == 0 {
+			report(Progress{Phase: "Finding sidecars", Done: i, Total: len(items)})
+		}
 		for _, v := range item.Versions {
 			if !filepath.IsAbs(v.FilePath) {
 				continue
@@ -299,7 +326,7 @@ func candidates(items []Item) map[string]map[string]string {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // Run applies only unambiguous, readable sidecars. Multiple versions must
@@ -309,8 +336,23 @@ func (c *Client) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	pathsByID, err := candidates(ctx, items, c.Report)
+	if err != nil {
+		return err
+	}
+	progress := Progress{Phase: "Checking tags", Total: len(pathsByID)}
+	if c.Report != nil {
+		c.Report(progress)
+	}
 	var failures []error
-	for id, paths := range candidates(items) {
+	for id, paths := range pathsByID {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		progress.Done++
+		if c.Report != nil {
+			c.Report(progress)
+		}
 		var want []string
 		first := true
 		valid := true
@@ -318,12 +360,14 @@ func (c *Client) Run(ctx context.Context) error {
 			tags, err := nfo.ReadTags(path, kind)
 			if err != nil {
 				failures = append(failures, fmt.Errorf("%s: %w", id, err))
+				progress.Failed++
 				valid = false
 				continue
 			}
 			tags = normalize(tags)
 			if !first && !equal(tags, want) {
 				failures = append(failures, fmt.Errorf("%s: sidecar tags disagree", id))
+				progress.Failed++
 				valid = false
 			}
 			first = false
@@ -332,27 +376,37 @@ func (c *Client) Run(ctx context.Context) error {
 		if !valid || first {
 			continue
 		}
+		progress.Matched++
 		var current struct {
 			CustomTags *[]string `json:"custom_tags"`
 		}
 		if err := c.request(ctx, http.MethodGet, "/api/v2/catalog/items/"+url.PathEscape(id), nil, &current); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", id, err))
+			progress.Failed++
 			continue
 		}
 		if current.CustomTags == nil {
 			failures = append(failures, fmt.Errorf("%s: custom tags unavailable to API key", id))
+			progress.Failed++
 			continue
 		}
 		if equal(want, normalize(*current.CustomTags)) {
 			continue
 		}
 		if !c.Write {
+			progress.Changed++
 			log.Printf("NFO tag sync dry run: %s would receive %q", id, want)
 			continue
 		}
 		if err := c.request(ctx, http.MethodPatch, "/api/v2/admin/items/"+url.PathEscape(id)+"/metadata", map[string]any{"custom_tags": want}, nil); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", id, err))
+			progress.Failed++
+		} else {
+			progress.Changed++
 		}
+	}
+	if c.Report != nil {
+		c.Report(progress)
 	}
 	return errors.Join(failures...)
 }
