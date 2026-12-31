@@ -35,10 +35,10 @@
       "json_schema": "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"api_key\":{\"type\":\"string\",\"writeOnly\":true},\"profile_id\":{\"type\":\"string\"},\"enable_writes\":{\"type\":\"boolean\"}},\"additionalProperties\":false}",
       "admin_form": {
         "fields": [
-          {"key":"url","label":"Silo URL","control":"ADMIN_FORM_CONTROL_TEXT","placeholder":"http://127.0.0.1:8090","required":true},
-          {"key":"api_key","label":"Administrator API key","control":"ADMIN_FORM_CONTROL_PASSWORD","secret":true,"required":true},
-          {"key":"profile_id","label":"Primary profile ID","description":"Optional. Use the primary profile on the administrator account if the server requires a profile.","control":"ADMIN_FORM_CONTROL_TEXT"},
-          {"key":"enable_writes","label":"Enable tag replacement","description":"Off by default. When enabled, NFO tags replace all custom tags on each matched item.","control":"ADMIN_FORM_CONTROL_SWITCH","default_value":false}
+          {"key":"url","label":"Silo URL","control":1,"placeholder":"http://127.0.0.1:8090","required":true},
+          {"key":"api_key","label":"Administrator API key","control":3,"secret":true,"required":true},
+          {"key":"profile_id","label":"Primary profile ID","description":"Optional. Use the primary profile on the administrator account if the server requires a profile.","control":1},
+          {"key":"enable_writes","label":"Enable tag replacement","description":"Off by default. When enabled, NFO tags replace all custom tags on each matched item.","control":5,"default_value":false}
         ]
       }
     }
