@@ -1,0 +1,54 @@
+{
+  "plugin_id": "sethwv.nfo-tag-sync",
+  "version": "0.1.0",
+  "checksum": "__CHECKSUM__",
+  "silo_api_version": "v1",
+  "supported_platforms": [
+    {"os":"linux","arch":"amd64"},
+    {"os":"linux","arch":"arm64"}
+  ],
+  "stay_running": true,
+  "category": "Library",
+  "capabilities": [
+    {
+      "type": "event_consumer.v1",
+      "id": "scan-events",
+      "display_name": "NFO tag scan listener",
+      "description": "Starts NFO tag reconciliation after a library scan.",
+      "subscriptions": ["scan.completed"]
+    },
+    {
+      "type": "scheduled_task.v1",
+      "id": "reconcile",
+      "display_name": "Sync NFO tags",
+      "description": "Reconciles movie and series NFO tags with Silo custom tags.",
+      "scheduled_task": {
+        "default_trigger": {"type": "interval", "interval_ms": 900000}
+      }
+    }
+  ],
+  "global_config_schema": [
+    {
+      "key": "connection",
+      "title": "Silo connection",
+      "description": "Use an unscoped administrator account API key. The plugin replaces custom tags with NFO tags.",
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"api_key\":{\"type\":\"string\",\"writeOnly\":true},\"profile_id\":{\"type\":\"string\"},\"enable_writes\":{\"type\":\"boolean\"}},\"additionalProperties\":false}",
+      "admin_form": {
+        "fields": [
+          {"key":"url","label":"Silo URL","control":"ADMIN_FORM_CONTROL_TEXT","placeholder":"http://127.0.0.1:8090","required":true},
+          {"key":"api_key","label":"Administrator API key","control":"ADMIN_FORM_CONTROL_PASSWORD","secret":true,"required":true},
+          {"key":"profile_id","label":"Primary profile ID","description":"Optional. Use the primary profile on the administrator account if the server requires a profile.","control":"ADMIN_FORM_CONTROL_TEXT"},
+          {"key":"enable_writes","label":"Enable tag replacement","description":"Off by default. When enabled, NFO tags replace all custom tags on each matched item.","control":"ADMIN_FORM_CONTROL_SWITCH","default_value":false}
+        ]
+      }
+    }
+  ],
+  "presentation": {
+    "display_name": "NFO Tag Sync",
+    "summary": "Copy movie and series NFO tags to Silo custom tags.",
+    "description_markdown": "Replaces custom tags with tags from readable NFO files after scans and periodically.",
+    "source_url": "https://github.com/sethwv/silo-nfo-tag-sync",
+    "support_url": "https://github.com/sethwv/silo-nfo-tag-sync/issues",
+    "publisher_name": "sethwv"
+  }
+}
